@@ -1,0 +1,232 @@
+import sys
+import streamlit as st
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+import io
+import speech_recognition as sr
+from gtts import gTTS
+import base64
+import re
+
+# -------------------- Helper Functions --------------------
+
+def get_chart_download_link(fig):
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png")
+    buf.seek(0)
+    return buf
+
+
+#  UPDATED VALIDATION FUNCTION
+def calculate_validation_metrics(df):
+    """Compute ME and MPE by comparing system mean vs Excel-like rounded mean."""
+
+    numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
+
+    if len(numeric_cols) == 0:
+        return None
+
+    results = []
+
+    for col in numeric_cols:
+        system_mean = df[col].mean()
+        excel_like_mean = df[col].round(2).mean()
+        ME = system_mean - excel_like_mean
+
+        MPE = ((system_mean - excel_like_mean) / excel_like_mean) * 100 if excel_like_mean != 0 else 0
+
+        results.append({
+            "Column": col,
+            "System Mean": round(system_mean, 6),
+            "Excel-like Mean (Rounded Values)": round(excel_like_mean, 6),
+            "Mean Error (ME)": round(ME, 6),
+            "Mean Percentage Error (MPE %)": round(MPE, 6)
+        })
+
+    return pd.DataFrame(results)
+
+
+
+def recognize_speech():
+    recognizer = sr.Recognizer()
+    with sr.Microphone() as source:
+        st.info("🎤 Speak your question...")
+        recognizer.adjust_for_ambient_noise(source)
+        audio = recognizer.listen(source, timeout=5)
+        try:
+            question = recognizer.recognize_google(audio)
+            st.success(f"🗣 You said: {question}")
+            return question
+        except sr.UnknownValueError:
+            st.error("⚠ Sorry, I couldn't understand what you said.")
+        except sr.RequestError:
+            st.error("⚠ Speech recognition service unavailable.")
+        return None
+
+
+
+def generate_story(df):
+    num_rows, num_cols = df.shape
+    numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
+
+    story = f"Once upon a dataset, there were {num_rows} rows and {num_cols} columns, "
+    story += "each holding secrets waiting to be revealed. "
+
+    if numeric_cols:
+        story += f"Among the numeric columns were {', '.join(numeric_cols[:3])}. "
+        for col in numeric_cols[:2]:
+            mean_val = round(df[col].mean(), 2)
+            max_val = round(df[col].max(), 2)
+            story += f"The column '{col}' whispered that its average value was around {mean_val}, "
+            story += f"with the highest reaching {max_val}. "
+    else:
+        story += "There were no numeric columns, only categories full of stories and labels. "
+
+    story += "As we looked deeper, patterns and insights began to emerge — "
+    story += "a tale of trends, variations, and hidden relationships within the data. "
+    story += "And thus, the story of this dataset unfolds — ready for your exploration."
+    return story
+
+
+
+def speak_text(text):
+    tts = gTTS(text)
+    audio_bytes = io.BytesIO()
+    tts.write_to_fp(audio_bytes)
+    audio_bytes.seek(0)
+    audio_b64 = base64.b64encode(audio_bytes.read()).decode()
+    audio_html = f"""
+        <audio autoplay controls>
+            <source src="data:audio/mp3;base64,{audio_b64}" type="audio/mp3">
+        </audio>
+    """
+    return audio_html
+
+
+
+# -------------------- Voice Command Parser (New) --------------------
+
+def parse_voice_command(command, df_columns):
+    command = command.lower()
+
+    if "bar" in command:
+        chart_type = "Bar Chart"
+    elif "line" in command:
+        chart_type = "Line Chart"
+    elif "scatter" in command:
+        chart_type = "Scatter Plot"
+    elif "heatmap" in command:
+        chart_type = "Heatmap"
+        return chart_type, None, None
+    else:
+        return None, None, None
+
+    found_cols = []
+    for col in df_columns:
+        if col.lower() in command:
+            found_cols.append(col)
+
+    if len(found_cols) >= 2:
+        return chart_type, found_cols[0], found_cols[1]
+    elif len(found_cols) == 1:
+        # fallback: use first column
+        fallback = df_columns[1] if df_columns[0] == found_cols[0] else df_columns[0]
+        return chart_type, found_cols[0], fallback
+    else:
+        return chart_type, df_columns[0], df_columns[1]
+
+
+
+# -------------------- Streamlit UI --------------------
+
+st.markdown("""
+    <h1 style='text-align: center; color: #4CAF50;'>📊 Storytelling Data Analysis Tool</h1>
+    <h3 style='text-align: center; color: #ff9800;'>Let your data speak through stories and voice narration!</h3>
+""", unsafe_allow_html=True)
+
+st.sidebar.header("Upload Your Dataset")
+
+uploaded_file = st.sidebar.file_uploader("Choose a file", type=["csv", "xlsx"])
+
+
+# -------------------- MAIN APP LOGIC --------------------
+
+if uploaded_file is not None:
+    try:
+        if uploaded_file.name.endswith('.csv'):
+            df = pd.read_csv(uploaded_file)
+        else:
+            df = pd.read_excel(uploaded_file)
+
+        if df.empty:
+            st.error("🚨 The uploaded file is empty.")
+
+        else:
+            st.write("### 📂 Dataset Preview")
+            st.dataframe(df.head(50))
+
+            st.write("### 📈 Summary Statistics")
+            st.write(df.describe(include='all'))
+
+            st.write("### ❗ Missing Values")
+            st.write(df.isnull().sum())
+
+            st.write("### ✅ Validation & Accuracy Metrics (Excel-style Comparison)")
+            validation_df = calculate_validation_metrics(df)
+            st.dataframe(validation_df)
+
+            # -------------------- Story Section --------------------
+            st.write("### 📜 AI-Style Data Story")
+            story = generate_story(df)
+            st.info(story)
+
+            if st.button("🔊 Speak Story"):
+                st.markdown(speak_text(story), unsafe_allow_html=True)
+
+            # -------------------- Voice Query Section --------------------
+            st.write("### 🎤 Ask a Question by Voice")
+
+            if st.button("🎙 Start Voice Query"):
+                recognize_speech()
+
+            # -------------------- Voice Chart Section --------------------
+            st.write("### 🎨 Voice-Controlled Chart Creator")
+
+            if st.button("🎤 Speak to Generate Chart"):
+                voice_cmd = recognize_speech()
+
+                if voice_cmd:
+                    st.success(f"🗣 Command Received: {voice_cmd}")
+
+                    chart_type, x_col, y_col = parse_voice_command(voice_cmd, df.columns)
+
+                    if chart_type is None:
+                        st.error("⚠ Could not understand chart type. Say Bar, Line, Scatter, or Heatmap.")
+                    else:
+                        st.info(f"📊 Creating: {chart_type} with X = {x_col}, Y = {y_col}")
+
+                        fig = plt.figure(figsize=(10,6))
+
+                        try:
+                            if chart_type == "Bar Chart":
+                                sns.barplot(data=df, x=x_col, y=y_col)
+                            elif chart_type == "Line Chart":
+                                sns.lineplot(data=df, x=x_col, y=y_col)
+                            elif chart_type == "Scatter Plot":
+                                sns.scatterplot(data=df, x=x_col, y=y_col)
+                            elif chart_type == "Heatmap":
+                                sns.heatmap(df.corr(), annot=True, cmap="coolwarm")
+
+                            plt.title(f"{chart_type}: {y_col} vs {x_col}")
+                            plt.xticks(rotation=45)
+                            st.pyplot(fig)
+
+                        except Exception as e:
+                            st.error(f"⚠ Error generating chart: {e}")
+
+    except Exception as e:
+        st.error(f"⚠ Error reading file: {e}")
+
+else:
+    st.info("📥 Please upload a dataset to start exploring.")
